@@ -14,12 +14,13 @@ so no file is ever uploaded. The first visit downloads about 20 MB of Python lib
 - **Smart match (ML):** each student's field is scored against each lecturer's specializations using
   character n-gram TF-IDF vectors (numpy) with acronym expansion, so `AI` ↔ *Artificial Intelligence*,
   `HCI` ↔ *Human-Computer Interaction* and typos like *Machine learnig* still match. The Hungarian algorithm
-  then finds the best overall assignment while keeping workloads even and respecting every limit.
+  then maximizes the number of eligible placements and optimizes field similarity with a workload penalty.
+  Scores are lexical similarity, not a calibrated measure of supervision quality; ambiguous acronyms are not guessed.
 - **Random (balanced):** even random split when fields don't matter.
 - **Limits:** per-lecturer `Max_Students` from the file, a global maximum, or an automatic even split.
-  Optional *minimum match* leaves a student unassigned rather than give a poor match.
+  Optional *minimum match* leaves a student unassigned if no eligible match is available; missing field data cannot satisfy a positive minimum. Capacity values must be whole numbers from 1 to 2,000 (blank uses the default).
 - **Review & edit:** every lecturer is a column with an exact load bar; weak matches are circled, partial ones
-  underlined. Click a name to move that student (choices ranked by match, with each lecturer's load); click a
+  underlined. Click a name to move that student (choices ranked by match, with each lecturer's load; full lecturers are disabled); click a
   lecturer to focus their column; search by name or matric number.
 - **Exports:** Excel (with workload sheet), PDF and Word (grouped by lecturer), CSV, or print the page directly.
 - **Try it instantly:** built-in sample data and downloadable templates.
@@ -46,7 +47,16 @@ wrangler pages deploy dist --project-name supervision-list --branch main
 Pyodide doesn't ship (openpyxl, et-xmlfile, python-docx, reportlab). Pyodide itself and numpy, pandas,
 scipy and lxml come from the jsDelivr Pyodide CDN. Security headers live in `web/_headers`.
 
-Tests: `.venv/Scripts/python -m pytest -q`
+## Tests
+
+Run `python -m pytest -q` for the Python regression suite, and `node --check web/app.js` for JavaScript syntax.
+To test the frontend with synthetic data, install Playwright (`npm install --no-save playwright`, `npx playwright install chromium`) and run `python -m http.server 8765 -d dist` and `node tests/browser-smoke.cjs` in separate terminals. The browser test mocks Pyodide, so it tests UI behavior independently of CDN availability.
+
+The development workflow builds the site and checks both the Python and browser layers on pushes and pull requests.
+
+## Limits and review
+
+The tool supports up to 2,000 students and 300 lecturers. Large, unusually permissive capacity settings or extremely diverse topic vocabularies may exceed a browser memory guard; the application reports this instead of silently truncating capacity. Reconfigure limits or split the cohort. Match scores are decision-support signals; review the proposed allocation before circulation. Changing an input list or rule clears the previous result.
 
 ## Security
 
