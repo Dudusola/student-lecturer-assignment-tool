@@ -1,12 +1,13 @@
 "use strict";
-// All data lives in this page; the server only parses files, solves the assignment and builds exports.
+// All data, matching and exports stay inside the browser.
 
 const STRONG = 0.75, PARTIAL = 0.40;
 const ROLES = {
   students: [["name", "Name"], ["matric", "Matric no."], ["field", "Field", true]],
   lecturers: [["name", "Name"], ["field", "Specialization", true], ["capacity", "Max students", true]],
 };
-const state = { students: null, lecturers: null, result: null, focus: null };
+const state = { students: null, lecturers: null, result: null, focus: null, revision: 0, publishing: false, loading: 0 };
+const loadVersion = { students: 0, lecturers: 0 };
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
@@ -81,9 +82,16 @@ function download(bytes, name, ext) {
 
 // ---------- loading files ----------
 
-function setTable(kind, table) {
-  state[kind] = { ...table, map: { ...table.detected } };
+function invalidateResult() {
+  state.revision++;
   state.result = null;
+  state.focus = null;
+  renderList();
+}
+
+function setTable(kind, table, fileName) {
+  state[kind] = { ...table, map: { ...table.detected }, fileName };
+  invalidateResult();
   renderSlot(kind);
   renderRules();
 }
@@ -91,17 +99,29 @@ function setTable(kind, table) {
 async function loadFile(kind, file) {
   const slot = $(`.slot[data-kind="${kind}"]`);
   const drop = $(".drop", slot);
+  const version = ++loadVersion[kind];
+  drop.classList.remove("is-busy");
+  state[kind] = null;
+  invalidateResult();
+  renderSlot(kind);
   $(".error", slot).textContent = "";
-  if (file.size > 5 * 1024 * 1024) { $(".error", slot).textContent = "That file is over 5 MB."; return; }
+  if (file.size > 5 * 1024 * 1024) {
+    $(".error", slot).textContent = "That file is over 5 MB.";
+    renderRules();
+    return;
+  }
+  state.loading++;
+  renderRules();
   drop.classList.add("is-busy");
   try {
-    setTable(kind, await pycall(engine, "read_upload", file.name, new Uint8Array(await file.arrayBuffer())));
-    state[kind].fileName = file.name;
-    renderSlot(kind);
+    const table = await pycall(engine, "read_upload", file.name, new Uint8Array(await file.arrayBuffer()));
+    if (version === loadVersion[kind]) setTable(kind, table, file.name);
   } catch (e) {
-    $(".error", slot).textContent = e.message;
+    if (version === loadVersion[kind]) $(".error", slot).textContent = e.message;
   } finally {
-    drop.classList.remove("is-busy");
+    state.loading--;
+    if (version === loadVersion[kind]) drop.classList.remove("is-busy");
+    renderRules();
   }
 }
 
@@ -118,12 +138,23 @@ for (const slot of document.querySelectorAll(".slot")) {
 }
 
 $("#sample").addEventListener("click", async () => {
+  const sv = ++loadVersion.students, lv = ++loadVersion.lecturers;
+  invalidateResult();
+  state.loading++;
+  renderRules();
   try {
     const s = await pycall(engine, "sample");
-    setTable("students", s.students); setTable("lecturers", s.lecturers);
-    state.students.fileName = state.lecturers.fileName = "sample";
-    renderSlot("students"); renderSlot("lecturers");
-  } catch (e) { $("#rules-note").textContent = e.message; }
+    if (sv === loadVersion.students && lv === loadVersion.lecturers) {
+      setTable("students", s.students, "sample");
+      setTable("lecturers", s.lecturers, "sample");
+    }
+  } catch (e) {
+    $("#engine").textContent = e.message;
+  } finally {
+    state.loading--;
+    renderRules();
+    document.querySelectorAll(".drop").forEach((drop) => drop.classList.remove("is-busy"));
+  }
 });
 
 // ---------- column mapping ----------
@@ -135,28 +166,39 @@ function rows(kind) {
   return t.rows.map((r) =>
     kind === "students"
       ? { name: get(r, "name"), matric: get(r, "matric"), field: get(r, "field") }
-      : { name: get(r, "name"), field: get(r, "field"), capacity: parseCap(get(r, "capacity")) }
-  ).filter((p) => p.name);
+      : { name: get(r, "name"), field: get(r, "field"), capacity: get(r, "capacity") || null }
+  );
 }
-const parseCap = (v) => { const n = Math.trunc(Number(v)); return Number.isFinite(n) && n > 0 && v !== "" ? Math.min(n, 2000) : null; };
+const parseCap = (v) => {
+  if (v == null || String(v).trim() === "") return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 2000 && /^\d+(?:\.0+)?$/.test(String(v).trim()) ? n : NaN;
+};
 
 function problems(kind) {
   const t = state[kind];
   if (!t) return [];
   const out = [];
   if (!t.map.name) out.push("Choose the name column.");
+  const list = rows(kind);
+  const missing = list.filter((p) => !p.name).length;
+  if (t.map.name && missing) out.push(`${plural(missing, "row")} without a name.`);
+  const selected = ROLES[kind].map(([role]) => t.map[role]).filter(Boolean);
+  if (new Set(selected).size !== selected.length) out.push("Each role needs a different column.");
   if (kind === "students") {
     if (!t.map.matric) out.push("Choose the matric number column.");
     else if (t.map.matric === t.map.name) out.push("Name and matric number can’t be the same column.");
     else {
-      const list = rows(kind), seen = new Set(), dups = new Set();
+      const seen = new Set(), dups = new Set();
       for (const s of list) { if (!s.matric) { out.push(`${plural(list.filter((x) => !x.matric).length, "student")} without a matric number.`); break; } }
-      for (const s of list) { if (s.matric && seen.has(s.matric)) dups.add(s.matric); seen.add(s.matric); }
+      for (const s of list) { if (s.matric && seen.has(s.matric.toLowerCase())) dups.add(s.matric); seen.add(s.matric.toLowerCase()); }
       if (dups.size) out.push(`Duplicate matric numbers: ${[...dups].slice(0, 4).join(", ")}${dups.size > 4 ? "…" : ""}`);
     }
   } else {
     const seen = new Set(), dups = new Set();
-    for (const l of rows(kind)) { if (seen.has(l.name)) dups.add(l.name); seen.add(l.name); }
+    for (const l of list) { if (seen.has(l.name.toLowerCase())) dups.add(l.name); seen.add(l.name.toLowerCase()); }
+    if (list.length > 300) out.push("Use at most 300 lecturers.");
+    if (list.some((l) => Number.isNaN(parseCap(l.capacity)))) out.push("Capacity must be a whole number from 1 to 2000, or blank.");
     if (dups.size) out.push(`Duplicate lecturer names: ${[...dups].slice(0, 4).join(", ")}`);
   }
   return out;
@@ -180,7 +222,7 @@ function renderSlot(kind) {
       ...(optional ? [el("option", { value: "", textContent: "None" })] : []),
       ...t.columns.map((c) => el("option", { value: c, textContent: c, selected: t.map[role] === c })));
     if (!optional && !t.map[role]) sel.prepend(el("option", { value: "", textContent: "Choose…", selected: true, disabled: true }));
-    sel.addEventListener("change", () => { t.map[role] = sel.value || null; state.result = null; renderSlot(kind); renderRules(); });
+    sel.addEventListener("change", () => { t.map[role] = sel.value || null; invalidateResult(); renderSlot(kind); renderRules(); });
     return el("label", {}, text, sel);
   }));
   $(".error", slot).textContent = problems(kind).join(" ");
@@ -195,7 +237,7 @@ const settings = () => {
 
 function capacities(lecturers, n, globalMax) {
   const fair = Math.ceil(n / Math.max(lecturers.length, 1));
-  return lecturers.map((l) => l.capacity || globalMax || fair);
+  return lecturers.map((l) => parseCap(l.capacity) ?? globalMax ?? fair);
 }
 
 function renderRules() {
@@ -204,8 +246,12 @@ function renderRules() {
   $("#min-row input").disabled = s.mode !== "smart";
   note.classList.remove("is-warning");
   const st = rows("students"), lt = rows("lecturers");
-  const ready = st && lt && st.length && lt.length && !problems("students").length && !problems("lecturers").length;
+  const ready = !state.loading && !state.publishing && st && lt && st.length && lt.length
+    && !Number.isNaN(s.global_max) && !problems("students").length && !problems("lecturers").length;
   btn.disabled = !ready;
+  if (state.publishing) return;
+  if (state.loading) { note.textContent = "Reading your lists…"; return; }
+  if (Number.isNaN(s.global_max)) { note.textContent = "Enter a whole-number limit from 1 to 2000, or leave it blank."; note.classList.add("is-warning"); return; }
   if (!st || !lt) { note.textContent = `Add the ${!st && !lt ? "two lists" : !st ? "student list" : "lecturer list"} to publish.`; return; }
   if (!ready) { note.textContent = "Fix the highlighted list first."; note.classList.add("is-warning"); return; }
   const places = capacities(lt, st.length, s.global_max).reduce((a, b) => a + b, 0);
@@ -216,17 +262,21 @@ function renderRules() {
     note.textContent = `${plural(st.length, "student")} into ${plural(places, "place")} across ${plural(lt.length, "lecturer")}.`;
   }
 }
-form.addEventListener("input", renderRules);
+form.addEventListener("input", () => { invalidateResult(); renderRules(); });
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
   const btn = $(".publish", form), note = $("#rules-note");
+  if (btn.disabled || state.publishing) return;
   const students = rows("students"), lecturers = rows("lecturers"), s = settings();
+  const revision = state.revision;
+  state.publishing = true;
   btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "Setting the list…";
   try {
     const r = await pycall(solver, "run_assign", students, lecturers, s.mode, s.global_max, s.min_score);
+    if (revision !== state.revision) return;
     state.result = {
-      ...r, students, lecturers,
+      ...r, students, lecturers, minScore: s.mode === "smart" ? s.min_score : 0,
       names: lecturers.map((l) => l.name),
       current: r.assignments.map((a) => (a ? lecturers.findIndex((l) => l.name === a) : -1)),
       original: r.assignments.map((a) => (a ? lecturers.findIndex((l) => l.name === a) : -1)),
@@ -235,9 +285,15 @@ form.addEventListener("submit", async (e) => {
     renderList(true);
     $("#paper").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   } catch (err) {
-    note.textContent = err.message; note.classList.add("is-warning");
+    if (revision === state.revision) {
+      note.textContent = err.message; note.classList.add("is-warning");
+    }
   } finally {
-    btn.removeAttribute("aria-busy"); btn.textContent = "Publish the list"; btn.disabled = false;
+    state.publishing = false;
+    btn.removeAttribute("aria-busy"); btn.textContent = "Publish the list";
+    const error = note.classList.contains("is-warning") && revision === state.revision ? note.textContent : null;
+    renderRules();
+    if (error) { note.textContent = error; note.classList.add("is-warning"); }
   }
 });
 
@@ -270,7 +326,7 @@ function renderList(fresh = false) {
   );
 
   const fieldLine = r.has_fields
-    ? ` ${plural(counts.strong, "strong match", "strong matches")}, ${counts.partial} partial, ${counts.weak ? `${counts.weak} weak (circled)` : "none weak"}.`
+    ? ` ${plural(counts.strong, "strong match", "strong matches")}, ${counts.partial} partial, ${counts.weak} weak, ${placed - counts.strong - counts.partial - counts.weak} without field data.`
     : " No field columns, so students were spread evenly.";
   $("#summary").textContent = `${plural(placed, "student")} placed with ${plural(r.names.length, "lecturer")}${unplaced.length ? `, ${unplaced.length} not placed` : ""}.${fieldLine}`;
   $("#press-counts").innerHTML = "";
@@ -347,10 +403,19 @@ function openMove(li, i) {
   const sel = el("select", {},
     ...options.map((o) => el("option", {
       value: o.j, selected: o.j === r.current[i],
-      textContent: `${o.n}${o.score != null ? ` · ${pct(o.score)} match` : ""} · ${loads[o.j]}/${r.caps[o.n]}`,
+      disabled: o.j !== r.current[i] && loads[o.j] >= r.caps[o.n],
+      textContent: `${o.n}${o.score != null ? ` · ${pct(o.score)} match` : " · no field data"} · ${loads[o.j]}/${r.caps[o.n]}${o.j !== r.current[i] && loads[o.j] >= r.caps[o.n] ? " (full)" : ""}${r.minScore > 0 && (o.score == null || o.score < r.minScore) ? " (below minimum)" : ""}`,
     })),
     el("option", { value: -1, selected: r.current[i] === -1, textContent: "Leave unplaced" }));
-  sel.addEventListener("change", () => { r.current[i] = Number(sel.value); renderList(); });
+  sel.addEventListener("change", () => {
+    if (state.result !== r) return;
+    const j = Number(sel.value);
+    if (!Number.isInteger(j) || j < -1 || j >= r.names.length) return;
+    if (j !== r.current[i] && j >= 0 && r.current.filter((x) => x === j).length >= r.caps[r.names[j]]) return;
+    r.current[i] = j;
+    state.revision++;
+    renderList();
+  });
   sel.addEventListener("keydown", (e) => { if (e.key === "Escape") { box.remove(); $(".st", li).focus(); } });
   const box = el("div", { className: "move" }, el("label", {}, `Move ${r.students[i].name} to`, sel));
   li.append(box);
@@ -383,11 +448,14 @@ function exportRows() {
 }
 
 document.querySelectorAll("[data-export]").forEach((btn) => btn.addEventListener("click", async () => {
+  if (!state.result) return;
+  const result = state.result, revision = state.revision;
   const fmt = btn.dataset.export;
   btn.setAttribute("aria-busy", "true");
   try {
     const ext = { Excel: "xlsx", PDF: "pdf", Word: "docx", CSV: "csv" }[fmt];
-    download(await pycall(fmt === "PDF" ? exporter() : engine, "export", fmt, exportRows()), `supervision-list.${ext}`, ext);
+    const bytes = await pycall(fmt === "PDF" ? exporter() : engine, "export", fmt, exportRows());
+    if (state.result === result && state.revision === revision) download(bytes, `supervision-list.${ext}`, ext);
   } catch (e) {
     $("#press-counts").textContent = e.message;
   } finally {
