@@ -5,3 +5,4 @@ __pycache__/
 .impeccable/review/
 dist/
 .wrangler/
+node_modules/

@@ -48,6 +48,9 @@ def _tfidf_cosine(texts: list[str]) -> np.ndarray:
         for g in _char_ngrams(t):
             row[g] = row.get(g, 0) + 1
     vocab = {g: k for k, g in enumerate(sorted({g for row in counts for g in row}))}
+    if max(len(texts) * len(vocab), len(texts) ** 2) > 8_000_000:
+        raise ValueError("Too many distinct research topics to score safely in the browser. "
+                         "Use shorter, standardized field labels or split the cohort.")
     x = np.zeros((len(texts), len(vocab)))
     for i, row in enumerate(counts):
         for g, c in row.items():
@@ -76,10 +79,12 @@ def _unique_scores(student_fields, lecturer_fields) -> np.ndarray:
     phrases = {t for ts in s_topics + l_topics for t in ts}
     if not phrases:
         return scores
-    acronyms = {}
+    expansions = {}
     for p in phrases:
         if a := _acronym(p):
-            acronyms.setdefault(a, p)
+            expansions.setdefault(a, set()).add(p)
+    # Do not guess when multiple distinct phrases share an abbreviation.
+    acronyms = {a: next(iter(ps)) for a, ps in expansions.items() if len(ps) == 1}
     expand = lambda t: acronyms.get(t.replace(" ", ""), t) if len(t) <= 6 else t
     s_topics = [[expand(t) for t in ts] for ts in s_topics]
     l_topics = [[expand(t) for t in ts] for ts in l_topics]

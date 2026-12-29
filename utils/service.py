@@ -3,9 +3,11 @@
 Everything takes and returns plain JSON-able values or bytes. Heavy modules are imported
 inside the functions that need them so the browser can download them on demand.
 """
+import math
+
 import pandas as pd
 
-from utils.file_reader import MAX_ROWS, DataError, detect_column, read_table
+from utils.file_reader import MAX_ROWS, DataError, detect_column, read_table, parse_capacity
 
 MAX_LECTURERS = 300
 MAX_TEXT = 200
@@ -49,21 +51,32 @@ def run_assign(students: list, lecturers: list, mode="smart", global_max=None, m
     s = pd.DataFrame({"name": [_text(x.get("name")) for x in students],
                       "matric": [_text(x.get("matric")) for x in students],
                       "field": [_text(x.get("field")) for x in students]})
-    caps = [x.get("capacity") for x in lecturers]
+    caps = [parse_capacity(x.get("capacity")) for x in lecturers]
     l = pd.DataFrame({"name": [_text(x.get("name")) for x in lecturers],
                       "field": [_text(x.get("field")) for x in lecturers],
-                      "capacity": [int(c) if c and int(c) > 0 else None for c in caps]})
-    for df, col, what in ((s, "matric", "matric numbers"), (l, "name", "lecturer names")):
-        dups = df.loc[df[col].duplicated(), col].unique()
+                      "capacity": caps})
+    for df, col, what in ((s, "name", "student names"), (s, "matric", "matric numbers"), (l, "name", "lecturer names")):
+        if (df[col] == "").any():
+            raise DataError(f"Missing {what}. Complete every row before allocating.")
+        if df is s and col == "name":
+            continue  # different people can share a name; matric numbers identify students
+        dups = df.loc[df[col].str.casefold().duplicated(), col].unique()
         if len(dups):
             raise DataError(f"Duplicate {what}: {', '.join(dups[:5])}")
-    r = assign(s, l, "random" if mode == "random" else "smart",
-               int(global_max) if global_max else None, min(max(float(min_score or 0), 0.0), 1.0))
+    if mode not in ("smart", "random"):
+        raise DataError("Unknown allocation mode.")
+    try:
+        threshold = float(min_score)
+    except (TypeError, ValueError) as exc:
+        raise DataError("Minimum match must be between 0 and 100%.") from exc
+    if not math.isfinite(threshold) or not 0 <= threshold <= 1:
+        raise DataError("Minimum match must be between 0 and 100%.")
+    r = assign(s, l, mode, parse_capacity(global_max), threshold)
     return {
         "assignments": r["table"]["lecturer"].tolist(),  # index-aligned with `students`
         "caps": r["caps"],
         "has_fields": r["has_fields"],
-        "scores": r["scores"].round(3).values.tolist(),  # student x lecturer, for re-scoring hand edits
+        "scores": r["scores"].astype(object).where(r["scores"].notna(), None).values.tolist(),  # student x lecturer, for re-scoring hand edits
     }
 
 
