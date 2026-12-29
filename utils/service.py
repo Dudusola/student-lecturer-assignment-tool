@@ -3,6 +3,7 @@
 Everything takes and returns plain JSON-able values or bytes. Heavy modules are imported
 inside the functions that need them so the browser can download them on demand.
 """
+import json
 import math
 
 import pandas as pd
@@ -87,3 +88,13 @@ def export(fmt: str, rows: list) -> bytes:
     keys = ("name", "matric", "field", "lecturer", "lecturer_field", "match")
     table = pd.DataFrame([{**{k: _text(r.get(k)) for k in keys}, "score": r.get("score")} for r in rows])
     return reports.build(fmt, table)
+
+
+def run_assign_json(payload: str) -> dict:
+    """Deserialize browser inputs without ambiguous JavaScript null proxies."""
+    return run_assign(**json.loads(payload))
+
+
+def export_json(fmt: str, payload: str) -> bytes:
+    """Use JSON for nullable export values crossing the browser boundary."""
+    return export(fmt, json.loads(payload))
