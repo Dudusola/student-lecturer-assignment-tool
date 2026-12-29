@@ -1,6 +1,8 @@
 """Safe loading of uploaded CSV / Excel / Word tables and column auto-detection."""
+import csv
 import io
 import re
+from decimal import Decimal, InvalidOperation
 import zipfile
 
 import docx
@@ -80,8 +82,12 @@ def _read_csv(data: bytes) -> pd.DataFrame:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = data.decode("latin-1")
-    # sep=None sniffs comma / semicolon / tab
-    return pd.read_csv(io.StringIO(text), sep=None, engine="python", dtype=str, keep_default_na=False)
+    # Restrict detection to supported delimiters; a one-column list has none.
+    try:
+        sep = csv.Sniffer().sniff(text[:8192], delimiters=",;\t").delimiter
+    except csv.Error:
+        sep = ","
+    return pd.read_csv(io.StringIO(text), sep=sep, dtype=str, keep_default_na=False)
 
 
 def _read_docx(data: bytes) -> pd.DataFrame:
@@ -110,9 +116,16 @@ def detect_column(columns, kind: str, exclude=()):
 
 
 def parse_capacity(value):
-    """Lecturer limit from a cell: positive int, or None if blank/invalid."""
-    try:
-        n = int(float(str(value).strip()))
-    except ValueError:
+    """Blank means automatic; otherwise require a whole number from 1 to 2000."""
+    if value is None or str(value).strip() == "":
         return None
-    return n if n > 0 else None
+    try:
+        raw = str(value).strip()
+        if not re.fullmatch(r"[0-9]+(?:\.0+)?", raw):
+            raise InvalidOperation
+        number = Decimal(raw)
+        if not number.is_finite() or not 1 <= number <= MAX_ROWS or number != number.to_integral_value():
+            raise InvalidOperation
+    except (InvalidOperation, ValueError) as exc:
+        raise DataError(f"Capacity must be a whole number from 1 to {MAX_ROWS}, or blank.") from exc
+    return int(number)

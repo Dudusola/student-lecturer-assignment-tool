@@ -15,6 +15,7 @@ from utils.matcher import similarity_matrix
 
 STRONG, PARTIAL = 0.75, 0.40
 _BLOCKED = 1e6
+MAX_COST_CELLS = 8_000_000
 
 
 def match_label(score, has_fields: bool) -> str:
@@ -44,19 +45,25 @@ def assign(students: pd.DataFrame, lecturers: pd.DataFrame, mode="smart",
     caps = capacities(lecturers, n, global_max)
     has_fields = bool((students["field"] != "").any() and (lecturers["field"] != "").any())
     scores = similarity_matrix(students["field"], lecturers["field"]) if has_fields else np.zeros((n, m))
+    known = (students["field"].str.strip() != "").to_numpy()[:, None] & (
+        lecturers["field"].str.strip() != "").to_numpy()[None, :]
+    eligible = (known & (scores >= min_score)) if mode == "smart" and min_score > 0 else np.ones((n, m), dtype=bool)
 
-    # shortcut: slots per lecturer capped at 3x the even share to bound matrix size;
-    # only matters if one lecturer should take >3x their share. Use min-cost flow if that bites.
-    slot_cap = min(n, 3 * math.ceil(n / m) + 1)
-    slot_owner = np.repeat(np.arange(m), [min(c, slot_cap) for c in caps])
-    slot_rank = np.concatenate([np.arange(min(c, slot_cap)) for c in caps])
+    # Each lecturer can use every eligible slot, up to their actual limit.
+    # No lecturer can supervise more than the total eligible cohort.
+    slots = [min(c, int(k)) for c, k in zip(caps, eligible.sum(axis=0))]
+    if n * sum(slots) > MAX_COST_CELLS:
+        raise ValueError("These capacity settings create too many allocation combinations for the browser. "
+                         "Use realistic lecturer limits or split the cohort.")
+    slot_owner = np.repeat(np.arange(m), slots)
+    slot_rank = np.concatenate([np.arange(c) for c in slots])
 
     pref = scores if mode == "smart" else np.zeros((n, m))
     noise = rng.random((n, m)) * 1e-6  # random tie-breaks; this is all "random" mode uses
     load_penalty = 0.01 * slot_rank / max(slot_rank.max(initial=0), 1)
     cost = -(pref + noise)[:, slot_owner] + load_penalty
-    if mode == "smart" and has_fields and min_score > 0:
-        cost[scores[:, slot_owner] < min_score] = _BLOCKED
+    if mode == "smart" and min_score > 0:
+        cost[~eligible[:, slot_owner]] = _BLOCKED
 
     rows, cols = linear_sum_assignment(cost)
     chosen = {r: slot_owner[c] for r, c in zip(rows, cols) if cost[r, c] < _BLOCKED}
@@ -66,11 +73,11 @@ def assign(students: pd.DataFrame, lecturers: pd.DataFrame, mode="smart",
     table["lecturer"] = [lect_names[chosen[i]] if i in chosen else "" for i in range(n)]
     lect_fields = dict(zip(lecturers["name"], lecturers["field"]))
     table["lecturer_field"] = table["lecturer"].map(lect_fields).fillna("")
-    table["score"] = [scores[i, chosen[i]] if i in chosen and has_fields else np.nan for i in range(n)]
+    table["score"] = [scores[i, chosen[i]] if i in chosen and known[i, chosen[i]] else np.nan for i in range(n)]
     table["match"] = [match_label(s, has_fields) if lec else "Unassigned"
                       for s, lec in zip(table["score"], table["lecturer"])]
 
-    score_df = pd.DataFrame(scores, index=table["matric"], columns=lect_names)
+    score_df = pd.DataFrame(np.where(known, scores, np.nan), index=table["matric"], columns=lect_names)
     return {"table": table, "scores": score_df, "caps": dict(zip(lect_names, caps)),
             "lecturer_fields": lect_fields, "has_fields": has_fields}
 
