@@ -21,8 +21,8 @@ const assert = require("node:assert/strict");
         const svc = {
           sample: () => wrap({students,lecturers}),
           read_upload: filename => wrap(filename === "invalid.csv" ? {...students, rows:[["","001","AI"]]} : students),
-          run_assign: () => wrap({assignments:["Lecturer A","Lecturer B"],caps:{"Lecturer A":1,"Lecturer B":1},has_fields:true,scores:[[1,1],[1,1]]}),
-          export: () => wrap(new Uint8Array([1,2,3])),
+          run_assign_json: payload => { const input = JSON.parse(payload); if (!Array.isArray(input.students) || !Array.isArray(input.lecturers) || !("global_max" in input)) throw new Error("Invalid assignment payload"); return wrap({assignments:["Lecturer A","Lecturer B"],caps:{"Lecturer A":1,"Lecturer B":1},has_fields:true,scores:[[1,1],[1,1]]}); },
+          export_json: (fmt, payload) => wrap(new Uint8Array([1,2,3])),
           destroy: () => {}
         };
         return {loadPackage: p => p === "scipy" ? ready : Promise.resolve(),pyimport: n => n === "micropip" ? {install:{callKwargs:()=>Promise.resolve()}} : svc,toPy: a => a,unpackArchive:()=>{}};

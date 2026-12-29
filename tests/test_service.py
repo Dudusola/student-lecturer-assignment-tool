@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from utils import service
@@ -50,3 +52,14 @@ def test_templates_and_sample_names_unique():
     assert service.template("lecturers", "docx")[:2] == b"PK"
     names = [r[0] for r in service.sample()["students"]["rows"]]
     assert len(names) == len(set(names))
+
+
+def test_browser_json_boundary_preserves_nulls():
+    students, lecturers = _people()
+    lecturers[0]["capacity"] = None
+    payload = dict(students=students, lecturers=lecturers, mode="smart", global_max=None, min_score=0)
+    body = service.run_assign_json(json.dumps(payload))
+    assert len(body["assignments"]) == len(students)
+    rows = [dict(s, lecturer=a, score=None) for s, a in zip(students, body["assignments"])]
+    for fmt in ("Excel", "PDF", "Word", "CSV"):
+        assert len(service.export_json(fmt, json.dumps(rows))) > 100
