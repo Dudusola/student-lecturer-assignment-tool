@@ -273,7 +273,7 @@ form.addEventListener("submit", async (e) => {
   state.publishing = true;
   btn.disabled = true; btn.setAttribute("aria-busy", "true"); btn.textContent = "Setting the list…";
   try {
-    const r = await pycall(solver, "run_assign", students, lecturers, s.mode, s.global_max, s.min_score);
+    const r = await pycall(solver, "run_assign_json", JSON.stringify({ students, lecturers, ...s }));
     if (revision !== state.revision) return;
     state.result = {
       ...r, students, lecturers, minScore: s.mode === "smart" ? s.min_score : 0,
@@ -454,7 +454,7 @@ document.querySelectorAll("[data-export]").forEach((btn) => btn.addEventListener
   btn.setAttribute("aria-busy", "true");
   try {
     const ext = { Excel: "xlsx", PDF: "pdf", Word: "docx", CSV: "csv" }[fmt];
-    const bytes = await pycall(fmt === "PDF" ? exporter() : engine, "export", fmt, exportRows());
+    const bytes = await pycall(fmt === "PDF" ? exporter() : engine, "export_json", fmt, JSON.stringify(exportRows()));
     if (state.result === result && state.revision === revision) download(bytes, `supervision-list.${ext}`, ext);
   } catch (e) {
     $("#press-counts").textContent = e.message;
